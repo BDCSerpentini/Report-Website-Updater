@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from urllib import error, parse, request
 
 CATEGORIES = ("dashboard", "leadSources", "email", "volie", "bdcAgents", "automations", "broadcasts")
@@ -56,7 +56,7 @@ def serialize_report(category: str, result, *, location: str | None = None) -> l
     raise PublishError("Unknown report category")
 
 
-def merge_report(document: dict, month: str, category: str, rows: list[dict], *, location: str | None = None) -> dict:
+def merge_report(document: dict, month: str, category: str, rows: list[dict], *, location: str | None = None, published_at: str | None = None) -> dict:
     """Replace only one month's one report; emails update only one dealership."""
     if category not in CATEGORIES or not isinstance(rows, list):
         raise PublishError("Invalid report category or report rows")
@@ -109,6 +109,31 @@ def merge_report(document: dict, month: str, category: str, rows: list[dict], *,
         monthly['email']=[r for r in prior if r.get('location') != location]+rows
     else:
         monthly[category]=rows
+    # Add a publication event only when the selected report actually changed.
+    # Keep this in the same atomic reports.json commit as the edited report.
+    if doc['months'] != document['months']:
+        history = doc.setdefault('publication_history', [])
+        if not isinstance(history, list):
+            raise PublishError('Malformed publication history; publication cancelled')
+        timestamp = published_at or datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+        labels = {
+            'dashboard': 'Matador AI', 'leadSources': 'Lead Sources',
+            'email': 'Email metrics', 'volie': 'Service Appointments',
+            'bdcAgents': 'BDC Agents', 'automations': 'Automations',
+            'broadcasts': 'Broadcasts',
+        }
+        history.insert(0, {
+            'id': f'{timestamp}:{month}:{category}:{location or "all"}',
+            'publishedAt': timestamp,
+            'reportMonth': month,
+            'category': category,
+            'reportLabel': labels[category],
+            'location': location if category == 'email' else None,
+            'dealershipCount': len({r.get('location') for r in rows if isinstance(r, dict) and r.get('location')}) if category != 'email' else 1,
+            'rowCount': len(rows),
+            'source': 'Streamlit Reporter',
+        })
+        del history[200:]
     return doc
 
 
