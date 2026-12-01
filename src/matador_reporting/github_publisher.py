@@ -6,7 +6,7 @@ import json
 from datetime import date, datetime, timezone
 from urllib import error, parse, request
 
-CATEGORIES = ("dashboard", "leadSources", "email", "volie", "bdcAgents", "automations", "broadcasts")
+CATEGORIES = ("dashboard", "leadSources", "email", "volie", "bdcAgents", "automations", "broadcasts", "serviceClicks")
 
 
 class PublishError(Exception):
@@ -19,6 +19,10 @@ def reporting_month_key(value: date) -> str:
 
 def serialize_report(category: str, result, *, location: str | None = None) -> list[dict]:
     """Translate reviewed Streamlit results into the existing dashboard's schema."""
+    if category == "serviceClicks":
+        if not isinstance(result, list):
+            raise PublishError("Expected validated Nissan/Mitsubishi Bitly link clicks")
+        return result
     if category in ("automations", "broadcasts"):
         if not isinstance(result, list):
             raise PublishError("Expected validated outreach rows")
@@ -64,6 +68,16 @@ def merge_report(document: dict, month: str, category: str, rows: list[dict], *,
         raise PublishError("Invalid reporting month")
     if document.get('schema_version') != 1 or not isinstance(document.get('months'),dict):
         raise PublishError("Unexpected reports.json format; publication cancelled to avoid losing data")
+    if category == "serviceClicks":
+        seen = set()
+        for r in rows:
+            if not isinstance(r, dict) or r.get("location") not in ("Nissan", "Mitsubishi"):
+                raise PublishError("Only Nissan and Mitsubishi are accepted for service clicks")
+            if r["location"] in seen:
+                raise PublishError("Duplicate supplemental service location")
+            seen.add(r["location"])
+            if not isinstance(r.get("clicks"), int) or isinstance(r["clicks"], bool) or r["clicks"] < 0:
+                raise PublishError("Service clicks must be a nonnegative whole number")
     if category in ("automations", "broadcasts"):
         seen = set()
         for r in rows:
@@ -120,7 +134,7 @@ def merge_report(document: dict, month: str, category: str, rows: list[dict], *,
             'dashboard': 'Matador AI', 'leadSources': 'Lead Sources',
             'email': 'Email metrics', 'volie': 'Service Appointments',
             'bdcAgents': 'BDC Agents', 'automations': 'Automations',
-            'broadcasts': 'Broadcasts',
+            'broadcasts': 'Broadcasts', 'serviceClicks': 'Service Rescheduler Clicks',
         }
         history.insert(0, {
             'id': f'{timestamp}:{month}:{category}:{location or "all"}',

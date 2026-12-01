@@ -188,6 +188,38 @@ class VolieSmsServiceAppointmentsProcessor:
             )
         return clicks
 
+    @classmethod
+    def read_supplemental_service_clicks(cls, path: Path) -> list[dict]:
+        """Extract only Nissan and Mitsubishi service scheduler links from a Bitly export.
+
+        Not part of the GA4/Volie dealership reporting universe.
+        """
+        targets = {
+            "Nissan": ("https://bit.ly/nissanservice", "nissan rescheduler"),
+            "Mitsubishi": ("https://bit.ly/mitsudelray", "performance mitsu scheduler"),
+        }
+        counts = {}
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                if not {"Link", "Clicks", "Short URL"}.issubset(reader.fieldnames or ()):
+                    raise InvalidReportError("Bitly report requires Link, Clicks, and Short URL columns")
+                for row in reader:
+                    short = (row.get("Short URL") or "").strip().casefold().rstrip("/")
+                    label = (row.get("Link") or "").strip().casefold()
+                    for store, (expected_url, expected_label) in targets.items():
+                        if short == expected_url or label == expected_label:
+                            if store in counts:
+                                raise InvalidReportError(f"Bitly report contains duplicate {store} scheduler links")
+                            counts[store] = cls._integer(row.get("Clicks") or "", path.name, "Clicks")
+        except InvalidReportError:
+            raise
+        except (OSError, UnicodeError, csv.Error) as exc:
+            raise InvalidReportError(f"Could not read Bitly report: {path.name}") from exc
+        if not counts:
+            raise InvalidReportError("No Nissan or Mitsubishi service scheduler links found")
+        return [{"location": store, "clicks": counts[store]} for store in ("Nissan", "Mitsubishi") if store in counts]
+
     def process(
         self,
         uploads: dict[str, Path],

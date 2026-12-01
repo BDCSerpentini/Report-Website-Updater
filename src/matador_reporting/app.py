@@ -3,6 +3,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
+import re
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -747,6 +748,32 @@ def _volie_sms_service_page() -> None:
         "The Bitly filename and reporting period are not validated."
     )
 
+    st.markdown('<p class="section-label">Nissan & Mitsubishi · Bitly clicks only</p>', unsafe_allow_html=True)
+    st.caption("These two stores have no GA4 service tracking. Their link clicks are published separately and never added to the seven-dealership comparisons.")
+    if st.button("Load Nissan / Mitsubishi Rescheduler Clicks", disabled=bitly_upload is None, use_container_width=True, key="load_supplemental_service_clicks"):
+        try:
+            # The Bitly export filename normally contains YYYY-MM-DD_YYYY-MM-DD.
+            # Reject known mismatches to avoid publishing one month under another.
+            date_matches = re.findall(r"\d{4}-\d{2}-\d{2}", bitly_upload.name)
+            if len(date_matches) >= 2:
+                start, end = (date.fromisoformat(value) for value in date_matches[-2:])
+                if (start.year, start.month) != (reporting_month.year, reporting_month.month) or (end.year, end.month) != (reporting_month.year, reporting_month.month):
+                    raise ValueError("The Bitly export filename dates do not match the selected reporting month")
+            with tempfile.TemporaryDirectory(prefix="bitly-special-") as temp_dir:
+                path = _save_upload(bitly_upload, Path(temp_dir), bitly_upload.name)
+                special_rows = VolieSmsServiceAppointmentsProcessor.read_supplemental_service_clicks(path)
+            st.session_state["special_service_clicks"] = special_rows
+            st.session_state["special_service_month"] = reporting_month
+        except (ReportError, ValueError) as exc:
+            st.session_state.pop("special_service_clicks", None)
+            st.error(str(exc))
+    special_rows = st.session_state.get("special_service_clicks")
+    if special_rows and st.session_state.get("special_service_month") == reporting_month:
+        st.dataframe(pd.DataFrame(special_rows), hide_index=True, use_container_width=True)
+        st.caption("Only reported links are published. A missing store is not treated as zero clicks.")
+        _inline_dashboard_publish("serviceClicks", special_rows, reporting_month)
+    st.divider()
+
     generate = st.button(
         "Generate Volie SMS Service Appointments",
         type="primary",
@@ -881,6 +908,7 @@ def _inline_dashboard_publish(
         "dashboard": "Matador Dashboard",
         "leadSources": "Lead Source Performance",
         "volie": "Volie SMS Service Appointments",
+        "serviceClicks": "Nissan & Mitsubishi Service Rescheduler Clicks",
         "automations": "Matador Automations",
         "broadcasts": "Matador Broadcasts",
     }
